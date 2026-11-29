@@ -178,7 +178,7 @@ details.pli .carte h2{display:none}
    HB Relevé — Héritage Bois — relevé de chantier hors ligne
    Version 0.1 (17/11/2026). Données stockées sur le téléphone (IndexedDB).
    ===================================================================== */
-const VERSION = '0.9';
+const VERSION = '0.10';
 
 const FORMAT = 'hb-releve-1';
 
@@ -201,7 +201,48 @@ const I = {
 const TYPES = ['OF1','OF2','OF3','OF4','PF1','PF2','PF3','Fixe','Porte 1V','Porte 2V','Volet 1V','Volet 2V','Volet 4V','Autre'];
 const REFS = ['Hors-tout','Tableau','Dos de dormant'];
 const NATURES = ['Fenêtres','Portes-fenêtres','Portes','Volets','Restauration'];
-const GAMMES = ['Recouvrement 58','Affleurante 58, paumelles semi-encastrées','Affleurante 58, paumelles non encastrées','À définir'];
+/* ---------- Bibliothèque de chiffrage + gamme par produit (HERITAGE BOIS 2026-V1) ---------- */
+const BIBLIOTHEQUES = ['HERITAGE BOIS (la nôtre)','Boizéal Authentique','Boizéal Essentielle','BOIZÉAL Héritage 59','BOIZÉAL Héritage 68','Hors bibliothèque'];
+const GAMMES = ['Recouvrement 58','Affleurante 58','Restauration','PE (porte d’entrée)','PS (porte de service)','Volets battants','Remplacement de vitrages','Vitrages','Pose et prestations','À définir'];
+/* Quel produit (déduit du type d’ouvrage) → quelles gammes proposer. Ne propose que les gammes utiles à ce produit. */
+function gammesPourType(t){
+  if (/^(OF|PF|Fixe)/.test(t||'')) return ['Recouvrement 58','Affleurante 58','Restauration'];
+  if (/^Porte/.test(t||'')) return ['PE (porte d’entrée)','PS (porte de service)'];
+  if (/^Volet/.test(t||'')) return ['Volets battants'];
+  return GAMMES;
+}
+/* Questions propres à chaque gamme, en plus du tronc commun (désignation, cotes, sens, essence, finition, pose).
+   Source : [[Releve - bibliotheque et gamme d'abord]]. PE, PS et Restauration : options pas encore lues dans la
+   bibliothèque (❓ à valider par Térence) → pas de champ inventé, juste un rappel à l’écran. */
+const CHAMPS_GAMME = {
+  'Recouvrement 58': [
+    {k:'fermeture', label:'Fermeture', type:'chip', opts:['Crémone en applique','Espagnolette','Crémone encastrée']},
+    {k:'paumelles', label:'Paumelles', type:'texte', ph:'ex. invisibles, 3D…'},
+    {k:'hauteurPoignee', label:'Hauteur de poignée (cote D, mm)', type:'cote', ph:'mm'},
+    {k:'uw', label:'Option Uw (performance thermique)', type:'bool'},
+  ],
+  'Affleurante 58': [
+    {k:'vase', label:'Vase de ferrage', type:'chip', opts:['N°27 (défaut)','N°16 (option)']},
+  ],
+  'Volets battants': [
+    {k:'tableauFab', label:'Tableau ou fabrication', type:'chip', opts:['Tableau','Fabrication']},
+    {k:'vantaux', label:'Nombre de vantaux', type:'chip', opts:['2 + 1','1 + 2','Autre']},
+    {k:'gonds', label:'Côté des gonds', type:'chip', opts:['Gauche','Droite']},
+    {k:'repliable', label:'Repliable sur un même côté (gonds L200)', type:'bool'},
+  ],
+  'Remplacement de vitrages': [
+    {k:'verre', label:'Verre prévu', type:'texte', ph:'ex. STD 4/18/4, 44.2…'},
+    {k:'maintien', label:'Maintien', type:'chip', opts:['Mastic','Parcloses']},
+    {k:'impressionPeinture', label:'Impression / peinture', type:'bool'},
+    {k:'approfondissement', label:'Approfondissement des feuillures', type:'bool', alerte:'Verre épais : vérifier la profondeur des feuillures'},
+  ],
+  'Vitrages': [
+    {k:'quantite', label:'Quantité', type:'cote', ph:'nombre'},
+    {k:'symetrique', label:'Son symétrique (miroir) aussi ?', type:'bool'},
+    {k:'verre', label:'Verre', type:'texte'},
+  ],
+};
+const GAMMES_A_VENIR = ['PE (porte d’entrée)','PS (porte de service)','Restauration']; // ❓ options pas encore lues dans la bibliothèque
 const FINITIONS = ['Pré-peinture blanche','Peinture de finition','Lasure','Brut','Variante'];
 const ESSENCES = ['Chêne','Pin','Mélèze','Sapelli','Moabi','À définir'];
 const VITRAGES = ['STD 4/18/4','44.2','SP10','Sans','À définir'];
@@ -262,7 +303,7 @@ async function reg(k, v){ REG[k] = v; await dbPut('reglages', {k, v}); }
 /* ---------- Modèles ---------- */
 function nouveauDossier(){
   return { id:uid(), format:FORMAT, cree:new Date().toISOString(), maj:new Date().toISOString(),
-    client:'', adresse:'', tel:'', email:'', numero:'', dateRdv:auj(), nature:[], gamme:'', essence:'', finition:'', teinte:'RAL 9010',
+    client:'', adresse:'', tel:'', email:'', numero:'', dateRdv:auj(), nature:[], bibliotheque:'HERITAGE BOIS (la nôtre)', gamme:'', essence:'', finition:'', teinte:'RAL 9010',
     vitrage:'STD 4/18/4', pose:'Fourniture + pose', depose:'', notes:'', dictee:'', test:false, archive:false, envois:[], iaChamps:[] };
 }
 function nouvelleOuverture(dossierId, num){
@@ -270,7 +311,7 @@ function nouvelleOuverture(dossierId, num){
     cintre:{type:'Arc tendu', fleche:'', flecheRef:'Hors-tout', piedDroit:'', piedDroitRef:'Hors-tout'},
     L:'', Lref:'Hors-tout', H:'', Href:'Hors-tout', grandJour:true, carH:'', carL:'', sens:'', soubassement:false, soubH:'', bas:'',
     criteres:{idem:true, gamme:'', essence:'', finition:'', vitrage:''},
-    notes:'', dictee:'', statut:'en cours', iaChamps:[], maj:new Date().toISOString() };
+    optsGamme:{}, notes:'', dictee:'', statut:'en cours', iaChamps:[], maj:new Date().toISOString() };
 }
 const nbVantaux = t => { const m = /(\d)/.exec(t||''); if(m) return +m[1]; if(/^(Fixe)$/.test(t)) return 0; return 1; };
 
@@ -375,6 +416,30 @@ function champ(path, cible, opts={}){
 }
 function cible(el){ return el.closest('[data-cible="d"]') ? D : O; }
 
+/* Questions propres à la gamme choisie (voir CHAMPS_GAMME). Champs rangés dans o.optsGamme, lus/écrits
+   via les mêmes data-f / data-chip que le reste de la fiche (chemins en pointillé : optsGamme.xxx). */
+function blocOptsGamme(g, o){
+  const defs = CHAMPS_GAMME[g] || []; o.optsGamme = o.optsGamme || {};
+  const champs = defs.map(d => {
+    const p = 'optsGamme.' + d.k;
+    if (d.type === 'chip') return `<label class="l">${esc(d.label)}</label>${chips(p, d.opts, o)}`;
+    if (d.type === 'bool') { const on = !!getP(o, p);
+      return `<label class="coche"><input type="checkbox" data-bool="${p}" ${on?'checked':''}> ${esc(d.label)}</label>${d.alerte && on ? `<p class="aide">⚠️ ${esc(d.alerte)}</p>` : ''}`; }
+    if (d.type === 'cote') return `<label class="l">${esc(d.label)}</label>${champ(p, o, {num:1, ph:d.ph})}`;
+    return `<label class="l">${esc(d.label)}</label>${champ(p, o, {ph:d.ph})}`;
+  }).join('');
+  return champs + extraNoteGamme(g, o);
+}
+function extraNoteGamme(g, o){
+  const nv = nbVantaux(o.type);
+  if (g === 'Affleurante 58' && nv >= 2) return '<p class="aide">2 vantaux : seule option possible, « fausse gueule de loup » (automatique, pas une question).</p>';
+  if (g === 'Recouvrement 58') {
+    if (/^PF/.test(o.type||'')) return '<p class="aide">Porte-fenêtre : hauteur de poignée cote D 980 mm par défaut.</p>';
+    if (/^OF/.test(o.type||'')) return '<p class="aide">Fenêtre avec allège : hauteur de poignée cote D entre 1100 et 1500 mm, sinon « à définir ».</p>';
+  }
+  return '';
+}
+
 document.addEventListener('input', e => {
   const el = e.target; const p = el.dataset.f; if (!p) return;
   const c = cible(el); if (!c) return;
@@ -395,6 +460,14 @@ document.addEventListener('click', e => {
   if (b.dataset.multi === '1') { const arr = getP(c,p) || []; setP(c, p, arr.includes(v) ? arr.filter(x=>x!==v) : [...arr, v]); }
   else setP(c, p, getP(c,p) === v ? '' : v);
   c.iaChamps = (c.iaChamps||[]).filter(x => x !== p);
+  if (c === O && O.statut === 'validée') O.statut = 'modifiée';
+  sauver();
+  const y = window.scrollY; (c === O ? vueOuverture() : vueDossier()); window.scrollTo(0, y);
+});
+document.addEventListener('change', e => {
+  const p = e.target.dataset.bool; if (!p) return;
+  const c = cible(e.target); if (!c) return;
+  setP(c, p, e.target.checked);
   if (c === O && O.statut === 'validée') O.statut = 'modifiée';
   sauver();
   const y = window.scrollY; (c === O ? vueOuverture() : vueDossier()); window.scrollTo(0, y);
@@ -450,7 +523,7 @@ function vueDossier(){
   const md = MEDIAS.filter(m => !m.ouvertureId);
   if (!PLIS[D.id]) PLIS[D.id] = new Set((!D.client && !OUVS.length) ? ['client','criteres'] : []);
   const resClient = [D.client, D.adresse, D.dateRdv && D.dateRdv.split('-').reverse().join('/'), D.geo?'📍':'', D.test?'TEST':''].filter(Boolean).join(' · ') || 'à renseigner';
-  const resCrit = [D.gamme, D.essence, D.finition, D.vitrage, D.pose].filter(Boolean).join(' · ') || 'à renseigner';
+  const resCrit = [D.bibliotheque, D.gamme, D.essence, D.finition, D.vitrage, D.pose].filter(Boolean).join(' · ') || 'à renseigner';
   const resDict = D.dictee ? D.dictee.slice(0,60) + (D.dictee.length>60?'…':'') : 'vide';
   const resMed = md.length ? `${md.filter(m=>m.kind==='photo').length} photo(s) · ${md.filter(m=>m.kind==='video').length} vidéo(s) · ${md.filter(m=>m.kind==='audio').length} mémo(s)` : 'aucun';
   const nVal = OUVS.filter(o => o.statut === 'validée').length;
@@ -487,7 +560,9 @@ function vueDossier(){
     <button class="btn sec plein" id="geoBtn">${I.lieu} ${D.geo ? 'Relocaliser ici' : 'Localiser le chantier ici'}</button>`)}
   ${pli('criteres', 'Critères généraux', resCrit, `
     <label class="l">Nature des travaux</label>${chips('nature', NATURES, D, true)}
-    <label class="l">Gamme</label>${chips('gamme', GAMMES, D)}${champ('gamme', D, {ph:'ou saisir / dicter une autre gamme'})}
+    <label class="l">Bibliothèque de chiffrage</label>${chips('bibliotheque', BIBLIOTHEQUES, D)}
+    <p class="aide">Valeur par défaut pour chaque produit du dossier ; peut être changée ouverture par ouverture dans « Plus de détails ».</p>
+    <label class="l">Gamme (par défaut)</label>${chips('gamme', GAMMES, D)}${champ('gamme', D, {ph:'ou saisir / dicter une autre gamme'})}
     <label class="l">Essence</label>${chips('essence', ESSENCES, D)}
     <label class="l">Finition</label>${chips('finition', FINITIONS, D, false, 'g2')}
     <label class="l">Teinte</label>${champ('teinte', D)}
@@ -576,13 +651,20 @@ function vueOuverture(){
     <label class="l">Fixe latéral</label>${chips('fixes', FIXES, O, false, 'g2')}
     <label class="coche"><input type="checkbox" id="imposte" ${O.imposte?'checked':''}> Imposte</label>
     ${ci ? `<label class="l">Pied droit (facultatif)</label>${cote('cintre.piedDroit','pied droit')}${chips('cintre.piedDroitRef', ['Hors-tout','Tableau'], O, false, 'g2')}` : ''}
-    <label class="coche"><input type="checkbox" id="idem" ${c.idem?'checked':''}> Critères comme le dossier (${esc([D.gamme,D.essence,D.finition].filter(Boolean).join(' · ')||'non renseignés')})</label>
+    <label class="coche"><input type="checkbox" id="idem" ${c.idem?'checked':''}> Critères comme le dossier (${esc([D.bibliotheque,D.gamme,D.essence,D.finition].filter(Boolean).join(' · ')||'non renseignés')})</label>
     ${c.idem ? '' : `
-      <label class="l">Gamme</label>${chips('criteres.gamme', GAMMES, O)}
+      <label class="l">Gamme (pour ce produit)</label>${chips('criteres.gamme', gammesPourType(O.type), O)}
       <label class="l">Essence</label>${chips('criteres.essence', ESSENCES, O)}
       <label class="l">Finition</label>${chips('criteres.finition', FINITIONS, O, false, 'g2')}
       <label class="l">Vitrage</label>${chips('criteres.vitrage', VITRAGES, O)}`}`)}
   </div>
+  ${(() => {
+    const g = c.idem ? D.gamme : c.gamme;
+    if (!g) return '';
+    if (CHAMPS_GAMME[g]) return `<div class="carte"><h2>Questions · ${esc(g)}</h2>${blocOptsGamme(g, O)}</div>`;
+    if (GAMMES_A_VENIR.includes(g)) return `<div class="carte"><h2>Questions · ${esc(g)}</h2><p class="aide">Pas encore de questions spécifiques pour cette gamme dans l’appli : la bibliothèque n’a pas encore été lue pour « ${esc(g)} ». Notez ce qu’il faut en dictée ou en remarques ; Claude les ajoutera au bureau.</p></div>`;
+    return '';
+  })()}
   <div class="carte">
     <h2>Contrôles</h2>
     <ul class="alertes" id="ctrl"></ul>
@@ -1007,7 +1089,7 @@ function construireExport(){
     ouvertures: OUVS.map(o => ({...o, controles: controles(o).map(x=>x[1]), medias: MEDIAS.filter(m=>m.ouvertureId===o.id).map(med)})) };
   const L = [];
   L.push(`# RELEVÉ — ${D.client||'(sans nom)'}${D.test?' — TEST':''}`, '', `- Date du RDV : ${D.dateRdv||'?'} · N° : ${D.numero||'—'}`, `- Adresse : ${D.adresse||'—'} · Tél : ${D.tel||'—'} · Mail : ${D.email||'—'}`,
-    `- Nature : ${(D.nature||[]).join(', ')||'—'}`, `- Gamme : ${D.gamme||'—'} · Essence : ${D.essence||'—'} · Finition : ${D.finition||'—'} · Teinte : ${D.teinte||'—'}`,
+    `- Nature : ${(D.nature||[]).join(', ')||'—'}`, `- Bibliothèque : ${D.bibliotheque||'—'}`, `- Gamme : ${D.gamme||'—'} · Essence : ${D.essence||'—'} · Finition : ${D.finition||'—'} · Teinte : ${D.teinte||'—'}`,
     `- Vitrage : ${D.vitrage||'—'} · ${D.pose||'—'} · Dépose : ${D.depose||'—'}`);
   if (D.geo) L.push(`- Localisation : ${D.geo.lat.toFixed(5)}, ${D.geo.lon.toFixed(5)} (± ${D.geo.precision} m) — ${lienMaps(D.geo)}`);
   if (D.notes) L.push(`- Remarques : ${D.notes}`); if (D.dictee) L.push('', '> Dictée dossier : ' + D.dictee.replace(/\n/g,' '));
@@ -1021,6 +1103,12 @@ function construireExport(){
     if (o.soubassement) L.push(`- Soubassement : ${o.soubH||'?'} mm, du bas de la menuiserie (dessous ${o.bas?o.bas.toLowerCase():'pièce d’appui / seuil ?'}) au dessus de la traverse intermédiaire (début du clair de vitrage)`);
     if (o.sens) L.push(`- Sens : ${o.sens}`);
     L.push(`- Critères : ${o.criteres.idem?'comme le dossier':[o.criteres.gamme,o.criteres.essence,o.criteres.finition,o.criteres.vitrage].filter(Boolean).join(' · ')}`);
+    const gEff = o.criteres.idem ? D.gamme : o.criteres.gamme;
+    if (gEff && o.optsGamme && Object.values(o.optsGamme).some(v => v !== '' && v != null && v !== false)) {
+      const defs = CHAMPS_GAMME[gEff] || [];
+      const vals = defs.map(d => { const v = o.optsGamme[d.k]; return (v !== '' && v != null && v !== false) ? `${d.label} : ${v === true ? 'oui' : v}` : null; }).filter(Boolean);
+      if (vals.length) L.push(`- ${gEff} : ${vals.join(' · ')}`);
+    }
     if (o.notes) L.push(`- Remarques : ${o.notes.replace(/\n/g,' / ')}`);
     if (o.dictee) L.push(`> Dictée : ${o.dictee.replace(/\n/g,' ')}`);
     if (o.iaChamps?.length) L.push(`- ⚠ Cases remplies par l’IA non vérifiées : ${o.iaChamps.join(', ')}`);
